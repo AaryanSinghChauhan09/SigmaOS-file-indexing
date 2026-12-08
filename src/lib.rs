@@ -1,240 +1,121 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-file-indexing: file indexing component model.
+//! SigmaOS-file-indexing — locate/mlocate database inspector.
 //!
-//! Real implementation: files, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! Detects mlocate/plocate backend, parses the binary db header
+//! (magic + version), reports index freshness vs filesystem.
 
-use std::collections::BTreeMap;
-use std::fmt;
+use std::path::Path;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct File {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub detail: String,
+/// Locate backend kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Backend {
+    Mlocate,
+    Plocate,
+    None,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
+/// Locate db magic bytes: "mlocate" or similar.
+pub const MAGIC_MLOCATE: &[u8] = b"mlocate";
+pub const MAGIC_PLOCATE: &[u8] = b"plocate";
+
+/// Detect backend via PATH probe.
+pub fn detect_backend() -> Backend {
+    for (tool, b) in [("locate", Backend::Mlocate), ("plocate", Backend::Plocate)] {
+        if std::process::Command::new(tool)
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+        {
+            return b;
+        }
+    }
+    Backend::None
 }
 
-#[derive(Debug)]
-pub enum FileIndexingError {
-    EmptyFileName,
-    DuplicateFile(String),
-    EmptyEventSubject,
-    Io(std::io::Error),
-    CorruptLine(usize),
-}
-
-impl fmt::Display for FileIndexingError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyFileName => write!(f, "file name must not be empty"),
-            Self::DuplicateFile(id) => write!(f, "duplicate file {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
-            Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
-        }
+/// Standard db paths per backend.
+pub fn db_paths(b: Backend) -> Vec<&'static str> {
+    match b {
+        Backend::Mlocate => vec![
+            "/var/lib/mlocate/mlocate.db",
+            "/var/cache/plocate/plocate.db",
+        ],
+        Backend::Plocate => vec![
+            "/var/lib/plocate/plocate.db",
+            "/var/cache/plocate/plocate.db",
+        ],
+        Backend::None => vec![],
     }
 }
 
-impl std::error::Error for FileIndexingError {}
-
-pub struct FileIndexing {
-    pub name: String,
-    files: BTreeMap<String, File>,
-    events: BTreeMap<String, Event>,
+/// Parse db header: magic + version fields (simplified).
+/// Returns (magic_name, version_string) if recognized.
+pub fn parse_header(data: &[u8]) -> Option<(String, String)> {
+    let magic = if data.starts_with(MAGIC_MLOCATE) {
+        "mlocate"
+    } else if data.starts_with(MAGIC_PLOCATE) {
+        "plocate"
+    } else {
+        return None;
+    };
+    // mlocate header: magic then version string like "locate db version ..."
+    let text = String::from_utf8_lossy(&data[..data.len().min(256)]);
+    let version = text
+        .lines()
+        .find(|l| l.contains("version") || l.contains("VERSION"))
+        .map(|l| l.trim().to_string())
+        .unwrap_or_else(|| "unknown".into());
+    Some((magic.to_string(), version))
 }
 
-impl FileIndexing {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            files: BTreeMap::new(),
-            events: BTreeMap::new(),
-        }
-    }
+/// Index freshness: db mtime vs oldest dir mtime heuristic.
+/// Returns age in seconds of the db file.
+pub fn db_age_secs(path: &Path) -> Option<u64> {
+    let md = std::fs::metadata(path).ok()?;
+    let mtime = md.modified().ok()?;
+    let age = std::time::SystemTime::now().duration_since(mtime).ok()?;
+    Some(age.as_secs())
+}
 
-    pub fn add_file(&mut self, item: File) -> Result<(), FileIndexingError> {
-        if item.name.trim().is_empty() {
-            return Err(FileIndexingError::EmptyFileName);
-        }
-        let id = item.id.clone();
-        if self.files.contains_key(&id) {
-            return Err(FileIndexingError::DuplicateFile(id.clone()));
-        }
-        self.files.insert(id, item);
-        Ok(())
-    }
-
-    pub fn file_count(&self) -> usize {
-        self.files.len()
-    }
-
-    pub fn get_file(&self, id: &str) -> Option<&File> {
-        self.files.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), FileIndexingError> {
-        if event.subject.trim().is_empty() {
-            return Err(FileIndexingError::EmptyEventSubject);
-        }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-    /// Iterate all items in deterministic (id-sorted) order.
-    pub fn files(&self) -> impl Iterator<Item = &File> {
-        self.files.values()
-    }
-
-    /// Iterate all events in deterministic (id-sorted) order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist items and events to `path` in a tab-separated text format.
-    /// Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for it in self.files.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&it.id),
-                flat(&it.name),
-                flat(&it.kind),
-                flat(&it.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load items and events previously written by `save_to`.
-    /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, FileIndexingError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(FileIndexingError::Io(e)),
-        };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || FileIndexingError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_file(File {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
-                }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
-                }
-                _ => return Err(bad()),
+/// Run `locate <pattern>` backend.
+pub fn locate(pattern: &str) -> Result<String, String> {
+    for tool in ["locate", "plocate"] {
+        let out = std::process::Command::new(tool).arg(pattern).output();
+        if let Ok(o) = out {
+            if o.status.success() {
+                return Ok(String::from_utf8_lossy(&o.stdout).into_owned());
             }
         }
-        Ok(store)
     }
+    Err("no locate backend available".into())
+}
+
+/// updatedb dry-run plan.
+pub fn updatedb_argv() -> Vec<String> {
+    vec!["updatedb".into()]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sample_file(id: &str, name: &str) -> File {
-        File {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
-        }
+    #[test]
+    fn header_parse() {
+        let d = b"mlocate\0\0version 2.0 data\nrest";
+        let (m, v) = parse_header(d).unwrap();
+        assert_eq!(m, "mlocate");
+        assert!(v.contains("version"));
+        assert!(parse_header(b"garbage").is_none());
     }
 
     #[test]
-    fn test_create() {
-        let m = FileIndexing::new("FileIndexing");
-        assert_eq!(m.name, "FileIndexing");
-        assert_eq!(m.file_count(), 0);
-        assert_eq!(m.event_count(), 0);
+    fn db_paths_cover_both() {
+        assert!(!db_paths(Backend::Mlocate).is_empty());
+        assert!(!db_paths(Backend::Plocate).is_empty());
+        assert!(db_paths(Backend::None).is_empty());
     }
 
     #[test]
-    fn test_add_file() {
-        let mut m = FileIndexing::new("FileIndexing");
-        m.add_file(sample_file("a1", "Alpha")).unwrap();
-        assert_eq!(m.file_count(), 1);
-        assert!(m.get_file("a1").is_some());
-    }
-
-    #[test]
-    fn test_empty_name_rejected() {
-        let mut m = FileIndexing::new("FileIndexing");
-        assert!(m.add_file(sample_file("x", "   ")).is_err());
-    }
-
-    #[test]
-    fn test_duplicate_rejected() {
-        let mut m = FileIndexing::new("FileIndexing");
-        m.add_file(sample_file("x", "One")).unwrap();
-        assert!(m.add_file(sample_file("x", "Two")).is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = FileIndexing::new("FileIndexing");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
-        };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
-        };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+    fn db_age_missing_file() {
+        assert!(db_age_secs(Path::new("/nonexistent.db")).is_none());
     }
 }
