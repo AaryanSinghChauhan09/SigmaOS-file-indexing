@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-file-indexing — locate/mlocate database inspector.
 //!
 //! Detects mlocate/plocate backend, parses the binary db header
