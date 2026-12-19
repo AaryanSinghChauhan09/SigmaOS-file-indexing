@@ -1,6 +1,6 @@
 ---
 name: sigmaos-file-indexing-maintenance
-description: Maintain SigmaOS-file-indexing (system): file indexing
+description: "Maintain SigmaOS-file-indexing (system): file indexing"
 ---
 
 # SigmaOS-file-indexing Maintenance & Parity Skill
