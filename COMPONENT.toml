@@ -7,7 +7,7 @@ description = "locate/mlocate database inspector"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-file-indexing"]
 depends_on = []
 
 [maturity]
