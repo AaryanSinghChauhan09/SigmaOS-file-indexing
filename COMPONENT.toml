@@ -3,7 +3,7 @@ name = "SigmaOS-file-indexing"
 tier = 2
 stability = "beta"
 language = "rust"
-description = "file indexing"
+description = "SigmaOS-file-indexing — Desktop component for SigmaOS."
 upstream = []
 
 [contract]
