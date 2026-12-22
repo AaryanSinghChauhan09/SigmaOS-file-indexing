@@ -3,7 +3,7 @@ name = "SigmaOS-file-indexing"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-description = "SigmaOS file-indexing component - desktop"
+description = "locate/mlocate database inspector"
 
 [lib]
 name = "file_indexing"
