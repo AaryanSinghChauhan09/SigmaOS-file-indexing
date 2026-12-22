@@ -4,7 +4,7 @@ file indexing
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-file-indexing`
 - **Maturity:** Implemented
 - **Language:** rust
 
