@@ -1,6 +1,6 @@
 # SigmaOS-file-indexing
 
-- **Description:** SigmaOS-file-indexing — Desktop component for SigmaOS.
+- **Description:** locate/mlocate database inspector
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~204 non-empty LOC
 - **Tests:** `tests/` present

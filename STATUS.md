@@ -4,7 +4,7 @@
 
 ## 1. Current Working Status
 
-- **Description:** file indexing
+- **Description:** locate/mlocate database inspector
 - **Working State:** **Implemented & Tested**
 - **Component Metadata:** Name `SigmaOS-file-indexing` · Version `0.1.0` · Kind `desktop` · Category `Desktop`
 - **Declared Maturity:** `Implemented` | **Active Registry (`COMPONENTS-ACTIVE.toml`):** No
